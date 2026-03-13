@@ -1030,40 +1030,82 @@ export default function App() {
     <div className="flex w-full h-full relative overflow-hidden animate-fade-in">
       <div id="flight-map" className="absolute inset-0 z-0" style={{ background: mapStyle === 'dark' ? '#1a1a2e' : '#e5e3df' }}></div>
 
-      <div className="absolute top-0 left-0 right-0 p-4 md:p-8 z-[1000] flex justify-between items-start pointer-events-none">
-        <div className="bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-4 md:p-5 rounded-3xl flex items-center space-x-4 shadow-xl pointer-events-auto">
+      {/* ===== 桌機版：頂部三欄佈局（md 以上顯示）===== */}
+      <div className="hidden md:flex absolute top-0 left-0 right-0 p-8 z-[1000] justify-between items-start pointer-events-none">
+        <div className="bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-5 rounded-3xl flex items-center space-x-4 shadow-xl pointer-events-auto">
           <div className="text-center">
-            <p className="text-[10px] md:text-xs text-slate-400 mb-1">出發</p>
-            <p className="text-xl md:text-3xl font-black text-white leading-none">{departure.code}</p>
+            <p className="text-xs text-slate-400 mb-1">出發</p>
+            <p className="text-3xl font-black text-white leading-none">{departure.code}</p>
           </div>
-          <div className="flex flex-col items-center px-2 md:px-4">
-            <div className="text-[10px] md:text-xs text-blue-400 mb-1 bg-blue-500/20 px-3 py-1 rounded-full">{activeTag}</div>
+          <div className="flex flex-col items-center px-4">
+            <div className="text-xs text-blue-400 mb-1 bg-blue-500/20 px-3 py-1 rounded-full">{activeTag}</div>
             <div className="text-[10px] text-slate-400 mb-1">座 {selectedSeat}</div>
-            <Plane className="w-5 h-5 md:w-6 md:h-6 text-slate-300 animate-pulse" />
+            <Plane className="w-6 h-6 text-slate-300 animate-pulse" />
           </div>
           <div className="text-center">
-            <p className="text-[10px] md:text-xs text-slate-400 mb-1">抵達</p>
-            <p className="text-xl md:text-3xl font-black text-white leading-none">{destination.code}</p>
+            <p className="text-xs text-slate-400 mb-1">抵達</p>
+            <p className="text-3xl font-black text-white leading-none">{destination.code}</p>
           </div>
         </div>
-        <div className="bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-4 md:p-5 rounded-3xl flex flex-col items-end shadow-xl pointer-events-auto min-w-[120px]">
-          <p className="text-[10px] md:text-xs text-blue-400 font-bold tracking-widest mb-1">FLIGHT PROGRESS</p>
-          <p className="text-xl md:text-4xl font-black text-white leading-none">{Math.round(progress)}%</p>
-          <p className="text-sm md:text-base text-blue-300 font-bold mt-1">{Math.round(flightDistance * (1 - progress / 100)).toLocaleString()} km 剩餘</p>
+        <div className="bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-5 rounded-3xl flex flex-col items-end shadow-xl pointer-events-auto min-w-[140px]">
+          <p className="text-xs text-blue-400 font-bold tracking-widest mb-1">FLIGHT PROGRESS</p>
+          <p className="text-4xl font-black text-white leading-none">{Math.round(progress)}%</p>
+          <p className="text-base text-blue-300 font-bold mt-1">{Math.round(flightDistance * (1 - progress / 100)).toLocaleString()} km 剩餘</p>
         </div>
       </div>
 
-      <div className="absolute top-6 md:top-8 left-1/2 transform -translate-x-1/2 z-[1000] pointer-events-none w-full max-w-[220px] md:max-w-[280px] px-2">
-        <div className={`bg-slate-900/85 backdrop-blur-3xl border ${isPaused ? 'border-amber-500/50' : 'border-white/10'} p-3 md:p-5 rounded-[2rem] shadow-2xl pointer-events-auto text-center`}>
-          <div className={`text-3xl md:text-5xl font-light tracking-tight leading-none tabular-nums ${isPaused ? 'text-amber-400' : 'text-white'}`}>{formatTime(timeLeft)}</div>
+      {/* 桌機計時器（居中，md 以上）*/}
+      <div className="hidden md:block absolute top-8 left-1/2 transform -translate-x-1/2 z-[1000] pointer-events-none">
+        <div className={`bg-slate-900/85 backdrop-blur-3xl border ${isPaused ? 'border-amber-500/50' : 'border-white/10'} p-5 rounded-[2rem] shadow-2xl pointer-events-auto text-center min-w-[180px]`}>
+          <div className={`text-5xl font-light tracking-tight leading-none tabular-nums ${isPaused ? 'text-amber-400' : 'text-white'}`}>{formatTime(timeLeft)}</div>
           <div className="mt-2 flex items-center justify-center">
-            <Clock className={`w-3 h-3 md:w-4 md:h-4 mr-1 md:mr-2 ${isPaused ? 'text-amber-400' : 'text-slate-400'}`} />
-            <span className={`text-[10px] md:text-xs font-medium ${isPaused ? 'text-amber-400' : 'text-slate-300'}`}>{isPaused ? '已暫停' : '預計抵達 ETA'}</span>
+            <Clock className={`w-4 h-4 mr-2 ${isPaused ? 'text-amber-400' : 'text-slate-400'}`} />
+            <span className={`text-xs font-medium ${isPaused ? 'text-amber-400' : 'text-slate-300'}`}>{isPaused ? '已暫停' : '預計抵達 ETA'}</span>
           </div>
         </div>
       </div>
 
-      <div className="absolute bottom-4 left-4 md:bottom-8 md:left-8 z-[1000] flex flex-col space-y-3 pointer-events-auto">
+      {/* ===== 手機版：計時器頂部居中 + 底部資訊 bar（md 以下顯示）===== */}
+      <div className="md:hidden absolute top-3 left-1/2 -translate-x-1/2 z-[1000] pointer-events-none">
+        <div className={`bg-slate-900/85 backdrop-blur-3xl border ${isPaused ? 'border-amber-500/50' : 'border-white/10'} px-5 py-3 rounded-[2rem] shadow-2xl pointer-events-auto text-center`}>
+          <div className={`text-3xl font-light tracking-tight leading-none tabular-nums ${isPaused ? 'text-amber-400' : 'text-white'}`}>{formatTime(timeLeft)}</div>
+          <div className="mt-1 flex items-center justify-center">
+            <Clock className={`w-3 h-3 mr-1 ${isPaused ? 'text-amber-400' : 'text-slate-400'}`} />
+            <span className={`text-[10px] font-medium ${isPaused ? 'text-amber-400' : 'text-slate-300'}`}>{isPaused ? '已暫停' : '預計抵達 ETA'}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* 手機版底部資訊 bar */}
+      <div className="md:hidden absolute bottom-4 left-3 right-3 z-[1000] pointer-events-none">
+        <div className="bg-slate-900/90 backdrop-blur-2xl border border-white/10 rounded-2xl px-5 py-3.5 shadow-xl flex items-center justify-between pointer-events-auto gap-x-3">
+          {/* 出發 */}
+          <div className="text-center">
+            <p className="text-[9px] text-slate-500 leading-none mb-1">出發</p>
+            <p className="text-lg font-black text-white leading-none">{departure.code}</p>
+          </div>
+          {/* 中間：標籤 + 飛機 */}
+          <div className="flex flex-col items-center flex-1">
+            <span className="text-[9px] text-blue-400 bg-blue-500/20 px-2 py-0.5 rounded-full mb-1">{activeTag}</span>
+            <Plane className="w-4 h-4 text-slate-300 animate-pulse" />
+            <span className="text-[9px] text-slate-500 mt-1">座 {selectedSeat}</span>
+          </div>
+          {/* 抵達 */}
+          <div className="text-center">
+            <p className="text-[9px] text-slate-500 leading-none mb-1">抵達</p>
+            <p className="text-lg font-black text-white leading-none">{destination.code}</p>
+          </div>
+          {/* 分隔 */}
+          <div className="w-px h-10 bg-white/10 mx-1" />
+          {/* 進度與距離 */}
+          <div className="text-right">
+            <p className="text-xl font-black text-white leading-none">{Math.round(progress)}%</p>
+            <p className="text-[10px] text-blue-300 font-bold leading-none mt-1">{Math.round(flightDistance * (1 - progress / 100)).toLocaleString()} km</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="absolute bottom-[160px] left-4 md:bottom-8 md:left-8 z-[1000] flex flex-col space-y-3 pointer-events-auto">
         {/* 白噪音面板 */}
         <div className="bg-slate-900/85 backdrop-blur-xl border border-white/10 rounded-2xl p-2 shadow-2xl">
           <button onClick={() => setShowNoisePanel(!showNoisePanel)} className={`p-3 rounded-xl transition-all w-full ${Object.keys(activeNoises).length > 0 ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-400'}`}>
@@ -1094,17 +1136,17 @@ export default function App() {
         </div>
       </div>
 
-      <button onClick={centerOnPlane} className={`absolute bottom-[130px] right-4 md:bottom-[110px] md:right-8 z-[1000] p-3 md:p-4 rounded-full transition-all shadow-2xl backdrop-blur-xl border pointer-events-auto ${isFollowing ? 'bg-blue-600 text-white border-blue-500' : 'bg-slate-900/85 text-slate-400 hover:text-white border-white/10'}`}>
+      <button onClick={centerOnPlane} className={`absolute bottom-[115px] right-4 md:bottom-[110px] md:right-8 z-[1000] p-3 md:p-4 rounded-full transition-all shadow-2xl backdrop-blur-xl border pointer-events-auto ${isFollowing ? 'bg-blue-600 text-white border-blue-500' : 'bg-slate-900/85 text-slate-400 hover:text-white border-white/10'}`}>
         <Navigation className={`w-5 h-5 md:w-6 md:h-6 ${isFollowing ? 'animate-pulse' : ''}`} />
       </button>
 
-      <div className="absolute bottom-4 right-4 md:bottom-8 md:right-8 z-[1000] flex flex-col md:flex-row space-y-3 md:space-y-0 md:space-x-4 pointer-events-auto">
-        <button onClick={() => setIsPaused(!isPaused)} className={`px-5 py-3 md:px-8 md:py-4 text-white rounded-2xl md:rounded-3xl font-bold backdrop-blur-xl flex items-center justify-center border transition-all shadow-2xl text-sm md:text-base ${isPaused ? 'bg-amber-600/85 hover:bg-amber-500 border-amber-400/30' : 'bg-blue-600/85 hover:bg-blue-500 border-blue-400/30'}`}>
-          {isPaused ? <Play className="w-4 h-4 md:w-5 md:h-5 mr-2" fill="currentColor" /> : <Pause className="w-4 h-4 md:w-5 md:h-5 mr-2" fill="currentColor" />}
-          {isPaused ? '恢復飛行' : '暫停航班'}
+      <div className="absolute bottom-[160px] right-4 md:bottom-8 md:right-8 z-[1000] flex flex-row md:flex-row space-x-2 md:space-x-4 pointer-events-auto">
+        <button onClick={() => setIsPaused(!isPaused)} className={`px-4 py-2.5 md:px-8 md:py-4 text-white rounded-2xl md:rounded-3xl font-bold backdrop-blur-xl flex items-center justify-center border transition-all shadow-2xl text-sm md:text-base ${isPaused ? 'bg-amber-600/85 hover:bg-amber-500 border-amber-400/30' : 'bg-blue-600/85 hover:bg-blue-500 border-blue-400/30'}`}>
+          {isPaused ? <Play className="w-4 h-4 md:w-5 md:h-5 mr-1.5 md:mr-2" fill="currentColor" /> : <Pause className="w-4 h-4 md:w-5 md:h-5 mr-1.5 md:mr-2" fill="currentColor" />}
+          {isPaused ? '恢復' : '暫停'}
         </button>
-        <button disabled className="px-5 py-3 md:px-8 md:py-4 bg-slate-900/85 text-slate-500 rounded-2xl md:rounded-3xl font-medium cursor-not-allowed backdrop-blur-xl flex items-center justify-center border border-slate-700/50 shadow-2xl text-sm md:text-base">
-          <Lock className="w-4 h-4 md:w-5 md:h-5 mr-2 text-slate-500" /> 艙門已鎖定
+        <button disabled className="px-4 py-2.5 md:px-8 md:py-4 bg-slate-900/85 text-slate-500 rounded-2xl md:rounded-3xl font-medium cursor-not-allowed backdrop-blur-xl flex items-center justify-center border border-slate-700/50 shadow-2xl text-sm md:text-base">
+          <Lock className="w-4 h-4 md:w-5 md:h-5 md:mr-2 text-slate-500" /><span className="hidden md:inline"> 艙門已鎖定</span>
         </button>
       </div>
     </div>
