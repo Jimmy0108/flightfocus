@@ -1,0 +1,719 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Plane, Clock, Ticket, Play, X, Check, Volume2, List, RefreshCw, ChevronRight, Lock, Pause, Layers, Map as MapIcon, Globe, Navigation, Armchair } from 'lucide-react';
+
+// 真實的經緯度座標
+const AIRPORTS = [
+  { code: 'TPE', name: '台北 (Taipei)', lat: 25.0797, lng: 121.2342 },
+  { code: 'NRT', name: '東京 (Tokyo)', lat: 35.7720, lng: 140.3929 },
+  { code: 'JFK', name: '紐約 (New York)', lat: 40.6413, lng: -73.7781 },
+  { code: 'LHR', name: '倫敦 (London)', lat: 51.4700, lng: -0.4543 },
+  { code: 'CDG', name: '巴黎 (Paris)', lat: 49.0097, lng: 2.5479 },
+  { code: 'SYD', name: '雪梨 (Sydney)', lat: -33.9399, lng: 151.1753 },
+];
+
+const TAGS = ['工作', '學習', '閱讀', '程式', '冥想'];
+
+// 產生客艙座位 (4排，每排4個位子 A,B C,D)
+const SEAT_ROWS = [1, 2, 3, 4];
+const SEAT_COLS = ['A', 'B', 'C', 'D'];
+
+// 計算兩點之間的貝茲曲線路徑 (模擬大圓航線)
+const getCurvePoints = (start, end, numPoints = 100) => {
+  const points = [];
+  const midLat = (start[0] + end[0]) / 2 + Math.abs(start[1] - end[1]) * 0.15; 
+  const midLng = (start[1] + end[1]) / 2;
+  
+  for (let i = 0; i <= numPoints; i++) {
+    const t = i / numPoints;
+    const lat = (1 - t) * (1 - t) * start[0] + 2 * (1 - t) * t * midLat + t * t * end[0];
+    const lng = (1 - t) * (1 - t) * start[1] + 2 * (1 - t) * t * midLng + t * t * end[1];
+    points.push([lat, lng]);
+  }
+  return points;
+};
+
+// 建立飛機圖標
+const createPlaneIcon = () => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 36;
+  canvas.height = 36;
+  const ctx = canvas.getContext('2d');
+  
+  // 繪製簡單的飛機圖標
+  ctx.fillStyle = '#3b82f6';
+  ctx.filter = 'drop-shadow(0 0 3px rgba(59,130,246,0.8))';
+  ctx.beginPath();
+  ctx.moveTo(18, 6);
+  ctx.lineTo(24, 30);
+  ctx.lineTo(18, 24);
+  ctx.lineTo(12, 30);
+  ctx.closePath();
+  ctx.fill();
+  
+  return {
+    url: canvas.toDataURL(),
+    scaledSize: new window.google.maps.Size(36, 36),
+    anchor: new window.google.maps.Point(18, 18),
+  };
+};
+
+export default function App() {
+  const [appState, setAppState] = useState('boarding');
+  const [isTearing, setIsTearing] = useState(false); 
+  
+  // 航班設定狀態
+  const [duration, setDuration] = useState(25);
+  const [departure, setDeparture] = useState(AIRPORTS[0]);
+  const [destination, setDestination] = useState(AIRPORTS[3]); 
+  const [activeTag, setActiveTag] = useState(TAGS[0]);
+  const [selectedSeat, setSelectedSeat] = useState('01A'); // 新增：座位狀態
+  
+  // 飛行與地圖狀態
+  const [timeLeft, setTimeLeft] = useState(25 * 60);
+  const [isActive, setIsActive] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [flightLog, setFlightLog] = useState([]);
+  
+  const [mapStyle, setMapStyle] = useState('dark');
+  const [isFollowing, setIsFollowing] = useState(true);
+
+  // Refs：確保地圖實例不被 React 重繪影響
+  const mapInstanceRef = useRef(null);
+  const layerInstanceRef = useRef(null);
+  const markerInstanceRef = useRef(null);
+  const curvePointsRef = useRef([]);
+
+  useEffect(() => {
+    const handleDrag = () => setIsFollowing(false);
+    window.addEventListener('map-dragged', handleDrag);
+    return () => window.removeEventListener('map-dragged', handleDrag);
+  }, []);
+
+  // 計時器邏輯
+  useEffect(() => {
+    let interval = null;
+    if (isActive && !isPaused && timeLeft > 0) {
+      interval = setInterval(() => {
+        setTimeLeft((time) => {
+          const newTime = time - 1;
+          const totalSeconds = duration * 60;
+          setProgress(((totalSeconds - newTime) / totalSeconds) * 100);
+          return newTime;
+        });
+      }, 1000);
+    } else if (isActive && timeLeft === 0) {
+      clearInterval(interval);
+      handleArrival(true);
+    }
+    return () => clearInterval(interval);
+  }, [isActive, isPaused, timeLeft, duration]);
+
+  // 載入 Google Maps 資源 (僅執行一次)
+  useEffect(() => {
+    const initMaps = () => {
+      if (window.google && window.google.maps && window.google.maps.importLibrary) {
+        Promise.all([
+          window.google.maps.importLibrary("maps"),
+          window.google.maps.importLibrary("core"),
+          window.google.maps.importLibrary("marker")
+        ]).then(() => {
+          window.googleMapsLoaded = true;
+        }).catch(err => console.error("加載 Google Maps 庫失敗:", err));
+      } else {
+        setTimeout(initMaps, 100);
+      }
+    };
+    initMaps();
+  }, []);
+
+  // 初始化 Google Map
+  useEffect(() => {
+    if (appState !== 'inflight') return;
+
+    const initMapInterval = setInterval(() => {
+      if (window.googleMapsLoaded && window.google && window.google.maps && document.getElementById('flight-map')) {
+        clearInterval(initMapInterval);
+
+        if (!mapInstanceRef.current) {
+          try {
+            const start = { lat: departure.lat, lng: departure.lng };
+            const end = { lat: destination.lat, lng: destination.lng };
+            const centerLat = (start.lat + end.lat) / 2;
+            const centerLng = (start.lng + end.lng) / 2;
+
+            // 定義深色地圖樣式
+            const darkMapStyle = [
+              { elementType: "geometry", stylers: [{ color: "#242f3e" }] },
+              { elementType: "labels.text.stroke", stylers: [{ color: "#242f3e" }] },
+              { elementType: "labels.text.fill", stylers: [{ color: "#746855" }] },
+              {
+                featureType: "administrative.locality",
+                elementType: "labels.text.fill",
+                stylers: [{ color: "#d59563" }],
+              },
+              {
+                featureType: "poi",
+                elementType: "labels.text.fill",
+                stylers: [{ color: "#d59563" }],
+              },
+              {
+                featureType: "poi.park",
+                elementType: "geometry",
+                stylers: [{ color: "#263c3f" }],
+              },
+              {
+                featureType: "poi.park",
+                elementType: "labels.text.fill",
+                stylers: [{ color: "#6f9ba5" }],
+              },
+              {
+                featureType: "road",
+                elementType: "geometry",
+                stylers: [{ color: "#38414e" }],
+              },
+              {
+                featureType: "road",
+                elementType: "geometry.stroke",
+                stylers: [{ color: "#212a37" }],
+              },
+              {
+                featureType: "road",
+                elementType: "labels.text.fill",
+                stylers: [{ color: "#9ca5b3" }],
+              },
+              {
+                featureType: "road.highway",
+                elementType: "geometry",
+                stylers: [{ color: "#746855" }],
+              },
+              {
+                featureType: "road.highway",
+                elementType: "geometry.stroke",
+                stylers: [{ color: "#1f2835" }],
+              },
+              {
+                featureType: "road.highway",
+                elementType: "labels.text.fill",
+                stylers: [{ color: "#f3751ff" }],
+              },
+              {
+                featureType: "transit",
+                elementType: "geometry",
+                stylers: [{ color: "#2f3948" }],
+              },
+              {
+                featureType: "transit.station",
+                elementType: "labels.text.fill",
+                stylers: [{ color: "#d59563" }],
+              },
+              {
+                featureType: "water",
+                elementType: "geometry",
+                stylers: [{ color: "#17263c" }],
+              },
+              {
+                featureType: "water",
+                elementType: "labels.text.fill",
+                stylers: [{ color: "#515c6d" }],
+              },
+              {
+                featureType: "water",
+                elementType: "labels.text.stroke",
+                stylers: [{ color: "#17263c" }],
+              },
+            ];
+
+            const map = new window.google.maps.Map(document.getElementById('flight-map'), {
+              zoom: 4,
+              center: { lat: centerLat, lng: centerLng },
+              mapTypeId: 'styledMap',
+              disableDefaultUI: true,
+              zoomControl: false,
+              mapId: 'DEMO_MAP_ID', // AdvancedMarkerElement 必須的地圖 ID
+            });
+
+            // 添加深色地圖樣式
+            const styledMapType = new window.google.maps.StyledMapType(
+              darkMapStyle,
+              { name: 'Styled Map' }
+            );
+            map.mapTypes.set('styledMap', styledMapType);
+
+            // 繪製飛行路徑 (貝茲曲線近似)
+            const curvePoints = getCurvePoints([start.lat, start.lng], [end.lat, end.lng], 100);
+            const pathCoords = curvePoints.map(p => ({ lat: p[0], lng: p[1] }));
+            
+            const polyline = new window.google.maps.Polyline({
+              path: pathCoords,
+              geodesic: true,
+              strokeColor: '#3b82f6',
+              strokeOpacity: 0.9,
+              strokeWeight: 4,
+              map: map,
+            });
+
+            curvePointsRef.current = pathCoords;
+
+            // 添加飛機標記 (改用新的 AdvancedMarkerElement 避免棄用警告)
+            const planeSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="#3b82f6" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.2-1.1.5l-1.3 2.6c-.2.4-.1.9.3 1.1l5.5 2.1-2.9 2.9-2.7-.9c-.4-.1-.8.1-1 .5l-.9 1.8c-.2.4 0 .9.4 1.1l3.8 1.4 1.4 3.8c.2.4.7.6 1.1.4l1.8-.9c.4-.2.6-.6.5-1l-.9-2.7 2.9-2.9 2.1 5.5c.2.4.7.5 1.1.3l2.6-1.3c.3-.2.6-.6.5-1.1z"></path></svg>`;
+            
+            const markerDiv = document.createElement('div');
+            markerDiv.id = 'dynamic-plane';
+            markerDiv.innerHTML = planeSvg;
+            markerDiv.style.transform = 'rotate(0deg)';
+            markerDiv.style.display = 'flex';
+            markerDiv.style.justifyContent = 'center';
+            markerDiv.style.alignItems = 'center';
+            markerDiv.style.filter = 'drop-shadow(0 0 12px rgba(59,130,246,1))';
+            
+            const marker = new window.google.maps.marker.AdvancedMarkerElement({
+              position: pathCoords[0],
+              map: map,
+              title: '飛行中',
+              content: markerDiv,
+            });
+
+            mapInstanceRef.current = map;
+            markerInstanceRef.current = marker;
+            
+            // 監聽地圖拖動
+            map.addListener('drag', () => setIsFollowing(false));
+          } catch (error) {
+            console.error('初始化地圖失敗:', error);
+          }
+        }
+      }
+    }, 100);
+
+    return () => clearInterval(initMapInterval);
+  }, [appState, departure, destination]);
+
+  // ★ Google Maps 樣式切換 ★
+  const updateMapStyle = (styleId) => {
+    if (!mapInstanceRef.current || !window.google) return;
+    
+    let mapTypeId;
+    if (styleId === 'dark') {
+      mapTypeId = 'styledMap'; // 自定義深色地圖
+    } else if (styleId === 'google-satellite') {
+      mapTypeId = window.google.maps.MapTypeId.SATELLITE;
+    } else if (styleId === 'google-standard') {
+      mapTypeId = window.google.maps.MapTypeId.ROADMAP;
+    }
+    
+    try {
+      mapInstanceRef.current.setMapTypeId(mapTypeId);
+    } catch (e) {
+      console.error('切換地圖樣式失敗:', e);
+    }
+  };
+
+  // 監聽按鈕點擊更新地圖樣式
+  useEffect(() => {
+     if (appState === 'inflight') updateMapStyle(mapStyle);
+  }, [mapStyle, appState]);
+
+  // 更新飛機位置與導航視角
+  useEffect(() => {
+    if (appState === 'inflight' && mapInstanceRef.current && window.google && markerInstanceRef.current) {
+      const map = mapInstanceRef.current;
+      const marker = markerInstanceRef.current;
+      const pathCoords = curvePointsRef.current;
+      
+      if (!pathCoords || pathCoords.length === 0) return;
+
+      const totalPoints = pathCoords.length;
+      let targetIndex = Math.floor((progress / 100) * (totalPoints - 1));
+      if (targetIndex >= totalPoints) targetIndex = totalPoints - 1;
+      if (targetIndex < 0) targetIndex = 0;
+
+      const currentPos = pathCoords[targetIndex];
+      marker.setPosition(currentPos);
+
+      if (isFollowing) {
+        map.panTo(currentPos);
+      }
+
+      if (targetIndex < totalPoints - 1) {
+        const nextPos = pathCoords[targetIndex + 1];
+        const dy = nextPos.lat - currentPos.lat;
+        const dx = nextPos.lng - currentPos.lng;
+        let angle = Math.atan2(dx, dy) * (180 / Math.PI);
+        const planeDiv = document.getElementById('dynamic-plane');
+        if (planeDiv) planeDiv.style.transform = `rotate(${angle - 45}deg)`;
+      }
+    }
+  }, [progress, appState, isFollowing]);
+
+  useEffect(() => {
+    return () => {
+      if (appState !== 'inflight' && mapInstanceRef.current) {
+        mapInstanceRef.current = null;
+        layerInstanceRef.current = null;
+        markerInstanceRef.current = null;
+      }
+    }
+  }, [appState]);
+
+  const handleTakeOff = () => {
+    if (departure.code === destination.code) return alert("出發地與目的地不能相同！");
+    setIsTearing(true);
+    setTimeout(() => {
+      setTimeLeft(duration * 60);
+      setProgress(0);
+      setIsActive(true);
+      setIsPaused(false);
+      setIsFollowing(true);
+      setAppState('inflight');
+      setIsTearing(false);
+    }, 800);
+  };
+
+  const handleArrival = (isSuccess) => {
+    setIsActive(false);
+    setIsPaused(false);
+    const newRecord = {
+      id: Date.now(),
+      date: new Date().toLocaleDateString(),
+      from: departure.code,
+      to: destination.code,
+      duration: duration,
+      tag: activeTag,
+      seat: selectedSeat, // 紀錄座位
+      success: isSuccess,
+      earnedMiles: isSuccess ? duration * 10 : 0
+    };
+    setFlightLog([newRecord, ...flightLog]);
+    setAppState('arrived');
+  };
+
+  const formatTime = (seconds) => {
+    const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+    const s = (seconds % 60).toString().padStart(2, '0');
+    return `${m}:${s}`;
+  };
+
+  const centerOnPlane = () => {
+    setIsFollowing(true);
+    if (mapInstanceRef.current && markerInstanceRef.current) {
+       mapInstanceRef.current.panTo(markerInstanceRef.current.getPosition());
+    }
+  };
+
+  // --- 畫面元件 ---
+
+  const renderBoarding = () => (
+    <div className="flex flex-col items-center w-full h-full p-6 relative z-20 overflow-y-auto no-scrollbar">
+      
+      <div className="relative w-full max-w-md perspective-1000 mt-4 mb-10">
+        
+        {/* === 機票上半部 (航班與座位資訊) === */}
+        <div className={`bg-slate-800/90 backdrop-blur-xl rounded-t-3xl border border-white/20 border-b-0 overflow-hidden transition-all duration-700 ease-[cubic-bezier(0.25,1,0.5,1)] ${isTearing ? '-translate-y-[120%] opacity-0 -rotate-6 scale-95' : ''}`}>
+          <div className="bg-blue-600 p-6 flex justify-between items-center text-white">
+            <div className="flex items-center space-x-2">
+              <Ticket className="w-6 h-6" />
+              <span className="font-bold text-lg tracking-wider">登機證 BOARDING PASS</span>
+            </div>
+            <div className="text-right">
+               <span className="text-xs text-blue-200 block">SEAT</span>
+               <span className="font-bold text-xl">{selectedSeat}</span>
+            </div>
+          </div>
+          
+          <div className="p-6 space-y-5">
+            {/* 航線選擇 */}
+            <div className="flex justify-between items-center relative">
+              <div className="flex-1">
+                <label className="text-xs text-slate-400 mb-1 block">出發地 FROM</label>
+                <select value={departure.code} onChange={(e) => setDeparture(AIRPORTS.find(a => a.code === e.target.value))} className="w-full bg-slate-700 text-white p-3 rounded-xl border border-slate-600 focus:outline-none focus:border-blue-500 font-bold text-xl cursor-pointer">
+                  {AIRPORTS.map(a => <option key={`dep-${a.code}`} value={a.code}>{a.code}</option>)}
+                </select>
+              </div>
+              <div className="px-4 flex flex-col items-center justify-center pt-5">
+                <Plane className="w-5 h-5 text-blue-400" />
+                <div className="w-12 h-px bg-slate-600 mt-2 border-t border-dashed border-slate-500"></div>
+              </div>
+              <div className="flex-1">
+                <label className="text-xs text-slate-400 mb-1 block">目的地 TO</label>
+                <select value={destination.code} onChange={(e) => setDestination(AIRPORTS.find(a => a.code === e.target.value))} className="w-full bg-slate-700 text-white p-3 rounded-xl border border-slate-600 focus:outline-none focus:border-blue-500 font-bold text-xl text-right cursor-pointer">
+                  {AIRPORTS.map(a => <option key={`arr-${a.code}`} value={a.code}>{a.code}</option>)}
+                </select>
+              </div>
+            </div>
+
+            {/* 時間選擇 */}
+            <div className="bg-slate-700/50 p-4 rounded-2xl border border-slate-600/50">
+              <div className="flex justify-between items-center mb-4">
+                <label className="text-sm text-slate-300 flex items-center">
+                  <Clock className="w-4 h-4 mr-2" /> 飛行時間 (分鐘)
+                </label>
+                <span className="text-2xl font-bold text-blue-400">{duration}</span>
+              </div>
+              <input type="range" min="5" max="120" step="5" value={duration} onChange={(e) => setDuration(Number(e.target.value))} className="w-full h-2 bg-slate-600 rounded-lg appearance-none cursor-pointer accent-blue-500"/>
+            </div>
+
+            {/* 座位選擇 UI (Seat Map) */}
+            <div>
+              <label className="text-xs text-slate-400 mb-2 block">選擇座位 SEAT SELECTION</label>
+              <div className="bg-slate-900/50 p-4 rounded-2xl border border-slate-700 flex flex-col items-center">
+                 <div className="w-full max-w-[200px] space-y-2">
+                    {SEAT_ROWS.map(row => (
+                      <div key={`row-${row}`} className="flex justify-between items-center w-full">
+                        {SEAT_COLS.map((col, idx) => {
+                           const seatId = `0${row}${col}`;
+                           const isSelected = selectedSeat === seatId;
+                           return (
+                             <React.Fragment key={seatId}>
+                               <button 
+                                  onClick={() => setSelectedSeat(seatId)}
+                                  className={`w-10 h-10 rounded-lg text-xs font-bold transition-all flex items-center justify-center border-b-4 ${isSelected ? 'bg-blue-500 border-blue-700 text-white shadow-[0_0_10px_rgba(59,130,246,0.5)] transform -translate-y-1' : 'bg-slate-700 border-slate-800 text-slate-400 hover:bg-slate-600'}`}
+                               >
+                                 {seatId}
+                               </button>
+                               {/* 中間走道 */}
+                               {idx === 1 && <div className="w-6 text-center text-[10px] text-slate-600 font-bold">{`0${row}`}</div>}
+                             </React.Fragment>
+                           )
+                        })}
+                      </div>
+                    ))}
+                 </div>
+              </div>
+            </div>
+
+            {/* 標籤選擇 */}
+            <div>
+              <label className="text-xs text-slate-400 mb-2 block">航班目的 PURPOSE</label>
+              <div className="flex flex-wrap gap-2">
+                {TAGS.map(tag => (
+                  <button key={tag} onClick={() => setActiveTag(tag)} className={`px-4 py-2 rounded-full text-sm font-medium transition-all ${activeTag === tag ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/30' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'}`}>
+                    {tag}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="h-4 relative w-full overflow-hidden">
+             <div className="absolute bottom-2 left-0 w-full border-b-[2px] border-dashed border-slate-500 opacity-50"></div>
+             <div className="absolute left-0 bottom-0 w-4 h-4 bg-slate-900 rounded-tr-full -ml-2"></div>
+             <div className="absolute right-0 bottom-0 w-4 h-4 bg-slate-900 rounded-tl-full -mr-2"></div>
+          </div>
+        </div>
+
+        {/* === 機票下半部 (準備起飛) === */}
+        <div className={`bg-slate-800/90 backdrop-blur-xl rounded-b-3xl border border-white/20 border-t-0 overflow-hidden transition-all duration-700 ease-[cubic-bezier(0.25,1,0.5,1)] ${isTearing ? 'translate-y-[120%] opacity-0 rotate-6 scale-95' : ''}`}>
+           <div className="h-4 relative w-full overflow-hidden">
+             <div className="absolute left-0 top-0 w-4 h-4 bg-slate-900 rounded-br-full -ml-2"></div>
+             <div className="absolute right-0 top-0 w-4 h-4 bg-slate-900 rounded-bl-full -mr-2"></div>
+          </div>
+          <div className="p-6 pb-8">
+            <button onClick={handleTakeOff} className="w-full bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-400 hover:to-indigo-500 text-white py-4 rounded-xl font-bold text-lg shadow-lg shadow-blue-500/25 flex items-center justify-center transition-all transform hover:scale-[1.02] active:scale-95">
+              <Play className="w-5 h-5 mr-2" fill="currentColor" />
+              準備起飛 TAKE OFF
+            </button>
+          </div>
+        </div>
+
+      </div>
+      
+      <div className={`flex space-x-6 z-20 mb-6 transition-opacity duration-300 ${isTearing ? 'opacity-0' : 'opacity-100'}`}>
+         <button onClick={() => setAppState('log')} className="flex items-center text-slate-400 hover:text-white transition-colors">
+            <List className="w-5 h-5 mr-2" /> 飛行日誌
+         </button>
+      </div>
+    </div>
+  );
+
+  const renderInFlight = () => (
+    <div className="flex w-full h-full relative overflow-hidden animate-fade-in">
+      
+      <div id="flight-map" className={`absolute inset-0 z-0 ${mapStyle === 'dark' ? 'bg-slate-900' : 'bg-[#e5e3df]'}`}></div>
+
+      <div className="absolute top-0 left-0 right-0 p-4 md:p-8 z-10 flex justify-between items-start pointer-events-none">
+        
+        {/* 左上角：航班資訊包含座位 */}
+        <div className="bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-4 md:p-5 rounded-3xl flex items-center space-x-4 shadow-xl pointer-events-auto">
+          <div className="text-center">
+            <p className="text-[10px] md:text-xs text-slate-400 mb-1">出發 DEPARTURE</p>
+            <p className="text-xl md:text-3xl font-black text-white leading-none">{departure.code}</p>
+          </div>
+          <div className="flex flex-col items-center px-2 md:px-4">
+            <div className="text-[10px] md:text-xs text-blue-400 mb-1 bg-blue-500/20 px-3 py-1 rounded-full">{activeTag}</div>
+            <div className="text-[10px] text-slate-400 mb-1">座 {selectedSeat}</div>
+            <Plane className="w-5 h-5 md:w-6 md:h-6 text-slate-300 animate-pulse" />
+          </div>
+          <div className="text-center">
+            <p className="text-[10px] md:text-xs text-slate-400 mb-1">抵達 ARRIVAL</p>
+            <p className="text-xl md:text-3xl font-black text-white leading-none">{destination.code}</p>
+          </div>
+        </div>
+
+        {/* 右上角：飛行進度 */}
+        <div className="bg-slate-900/80 backdrop-blur-2xl border border-white/10 p-4 md:p-5 rounded-3xl flex flex-col items-end shadow-xl pointer-events-auto min-w-[120px]">
+            <p className="text-[10px] md:text-xs text-blue-400 font-bold tracking-widest mb-1">FLIGHT PROGRESS</p>
+            <p className="text-xl md:text-4xl font-black text-white leading-none">{Math.round(progress)}%</p>
+        </div>
+      </div>
+
+      <div className="absolute top-6 md:top-8 left-1/2 transform -translate-x-1/2 z-20 pointer-events-none w-full max-w-[200px] md:max-w-[260px] px-2">
+        <div className={`bg-slate-900/85 backdrop-blur-3xl border ${isPaused ? 'border-amber-500/50' : 'border-white/10'} p-3 md:p-5 rounded-[2rem] shadow-2xl pointer-events-auto text-center transform transition-all duration-500`}>
+          <div className={`text-4xl md:text-5xl font-light tracking-tight leading-none tabular-nums ${isPaused ? 'text-amber-400 drop-shadow-[0_0_10px_rgba(251,191,36,0.3)]' : 'text-white'}`}>
+            {formatTime(timeLeft)}
+          </div>
+          <div className="mt-2 flex items-center justify-center">
+             <Clock className={`w-3 h-3 md:w-4 md:h-4 mr-1 md:mr-2 ${isPaused ? 'text-amber-400' : 'text-slate-400'}`} />
+             <span className={`text-[10px] md:text-xs font-medium tracking-wide ${isPaused ? 'text-amber-400' : 'text-slate-300'}`}>
+               {isPaused ? '已暫停 PAUSED' : '預計抵達時間 ETA'}
+             </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="absolute bottom-4 left-4 md:bottom-8 md:left-8 z-10 flex flex-col space-y-3 pointer-events-auto">
+         <div className="bg-slate-900/85 backdrop-blur-xl border border-white/10 rounded-2xl p-2 shadow-2xl flex flex-col space-y-2">
+            <button onClick={() => setMapStyle('dark')} className={`p-3 rounded-xl flex items-center transition-all ${mapStyle === 'dark' ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-400'}`} title="深色航空">
+               <Layers className="w-5 h-5 md:w-6 md:h-6" />
+            </button>
+            <button onClick={() => setMapStyle('google-satellite')} className={`p-3 rounded-xl flex items-center transition-all ${mapStyle === 'google-satellite' ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-400'}`} title="Google 衛星圖">
+               <Globe className="w-5 h-5 md:w-6 md:h-6" />
+            </button>
+            <button onClick={() => setMapStyle('google-standard')} className={`p-3 rounded-xl flex items-center transition-all ${mapStyle === 'google-standard' ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-400'}`} title="Google 標準圖">
+               <MapIcon className="w-5 h-5 md:w-6 md:h-6" />
+            </button>
+         </div>
+         <button className="p-4 bg-slate-900/85 rounded-2xl hover:bg-slate-800 text-slate-300 transition-colors backdrop-blur-xl border border-white/10 shadow-2xl">
+          <Volume2 className="w-6 h-6" />
+        </button>
+      </div>
+
+      <button onClick={centerOnPlane} className={`absolute bottom-[130px] right-4 md:bottom-[110px] md:right-8 z-10 p-3 md:p-4 rounded-full flex items-center transition-all shadow-2xl backdrop-blur-xl border pointer-events-auto ${isFollowing ? 'bg-blue-600 text-white border-blue-500' : 'bg-slate-900/85 text-slate-400 hover:text-white border-white/10'}`} title="重新鎖定飛機 (導航模式)">
+         <Navigation className={`w-5 h-5 md:w-6 md:h-6 ${isFollowing ? 'animate-pulse' : ''}`} />
+      </button>
+
+      <div className="absolute bottom-4 right-4 md:bottom-8 md:right-8 z-10 flex flex-col md:flex-row space-y-3 md:space-y-0 md:space-x-4 pointer-events-auto">
+        <button onClick={() => setIsPaused(!isPaused)} className={`px-5 py-3 md:px-8 md:py-4 text-white rounded-2xl md:rounded-3xl font-bold backdrop-blur-xl flex items-center justify-center border transition-all shadow-2xl text-sm md:text-base ${isPaused ? 'bg-amber-600/85 hover:bg-amber-500 border-amber-400/30' : 'bg-blue-600/85 hover:bg-blue-500 border-blue-400/30'}`}>
+          {isPaused ? <Play className="w-4 h-4 md:w-5 md:h-5 mr-2 md:mr-3" fill="currentColor" /> : <Pause className="w-4 h-4 md:w-5 md:h-5 mr-2 md:mr-3" fill="currentColor" />}
+          {isPaused ? '恢復飛行' : '暫停航班'}
+        </button>
+        <button disabled className="px-5 py-3 md:px-8 md:py-4 bg-slate-900/85 text-slate-500 rounded-2xl md:rounded-3xl font-medium cursor-not-allowed backdrop-blur-xl flex items-center justify-center border border-slate-700/50 shadow-2xl text-sm md:text-base">
+          <Lock className="w-4 h-4 md:w-5 md:h-5 mr-2 md:mr-3 text-slate-500" /> 艙門已鎖定
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderArrived = () => {
+    const latestFlight = flightLog[0];
+    const isSuccess = latestFlight?.success;
+
+    return (
+      <div className="flex flex-col items-center justify-center w-full h-full p-6 animate-fade-in relative z-20">
+        <div className={`w-full max-w-md p-8 rounded-3xl text-center shadow-2xl border ${isSuccess ? 'bg-gradient-to-b from-blue-900/50 to-slate-800 border-blue-500/30' : 'bg-slate-800 border-red-500/30'}`}>
+          <div className={`w-24 h-24 mx-auto rounded-full flex items-center justify-center mb-6 shadow-lg ${isSuccess ? 'bg-blue-500/20 text-blue-400 shadow-blue-500/20' : 'bg-red-500/20 text-red-400 shadow-red-500/20'}`}>
+            {isSuccess ? <Check className="w-12 h-12" /> : <X className="w-12 h-12" />}
+          </div>
+          <h2 className="text-3xl font-bold text-white mb-2">{isSuccess ? '安全降落！' : '航班取消'}</h2>
+          <p className="text-slate-400 mb-8">{isSuccess ? `恭喜您完成了 ${latestFlight?.duration || 0} 分鐘的專注飛行。` : '很遺憾，這次的專注飛行被中斷了。'}</p>
+          {isSuccess && (
+            <div className="bg-slate-900/50 rounded-2xl p-6 mb-8 border border-slate-700">
+              <p className="text-sm text-slate-400 mb-1">本次獲得里程</p>
+              <p className="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-indigo-400">
+                +{latestFlight?.earnedMiles || 0} <span className="text-lg text-slate-500 font-medium">miles</span>
+              </p>
+            </div>
+          )}
+          <button onClick={() => setAppState('boarding')} className="w-full bg-blue-600 hover:bg-blue-500 text-white py-4 rounded-xl font-bold flex items-center justify-center transition-colors shadow-lg shadow-blue-600/20">
+            <RefreshCw className="w-5 h-5 mr-2" />
+            預訂下一趟航班
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderLog = () => (
+    <div className="flex flex-col items-center w-full h-full p-6 animate-fade-in overflow-y-auto relative z-20">
+      <div className="w-full max-w-md">
+        <div className="flex items-center justify-between mb-8 mt-10">
+          <h2 className="text-2xl font-bold text-white flex items-center">
+            <List className="w-6 h-6 mr-3 text-blue-400" /> 飛行日誌
+          </h2>
+          <button onClick={() => setAppState('boarding')} className="p-2 bg-slate-800 rounded-full hover:bg-slate-700 text-slate-300">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        {flightLog.length === 0 ? (
+          <div className="text-center py-20 bg-slate-800/50 rounded-3xl border border-slate-700 border-dashed">
+            <Plane className="w-12 h-12 mx-auto text-slate-600 mb-4" />
+            <p className="text-slate-400">目前還沒有飛行紀錄。<br/>馬上開始您的第一趟專注之旅吧！</p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {flightLog.map((log) => (
+              <div key={log.id} className="bg-slate-800 rounded-2xl p-5 border border-slate-700 flex items-center justify-between hover:bg-slate-750 transition-colors">
+                <div className="flex items-center space-x-4">
+                  <div className={`w-12 h-12 rounded-full flex items-center justify-center ${log.success ? 'bg-blue-500/20 text-blue-400' : 'bg-slate-700 text-slate-500'}`}>
+                    {log.success ? <Check className="w-6 h-6" /> : <X className="w-6 h-6" />}
+                  </div>
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <span className="font-bold text-white">{log.from}</span>
+                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                      <span className="font-bold text-white">{log.to}</span>
+                    </div>
+                    <div className="flex items-center space-x-3 mt-1 text-sm text-slate-400">
+                      <span>{log.duration} 分</span>
+                      <span className="w-1 h-1 bg-slate-600 rounded-full"></span>
+                      <span>{log.tag}</span>
+                      <span className="w-1 h-1 bg-slate-600 rounded-full"></span>
+                      <span>座 {log.seat}</span>
+                    </div>
+                  </div>
+                </div>
+                {log.success && (
+                   <div className="text-right">
+                      <p className="text-xs text-slate-500 mb-1">里程</p>
+                      <p className="font-bold text-blue-400">+{log.earnedMiles}</p>
+                   </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen w-full bg-slate-900 text-slate-200 selection:bg-blue-500/30 flex justify-center overflow-hidden">
+      <div className="w-full h-screen relative bg-slate-900 flex flex-col perspective-1000">
+        
+        {appState !== 'inflight' && <div className="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAiIGhlaWdodD0iMjAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGNpcmNsZSBjeD0iMiIgY3k9IjIiIHI9IjEiIGZpbGw9InJnYmEoMjU1LDI1NSwyNTUsMC4wNSkiLz48L3N2Zz4=')] opacity-50 z-0"></div>}
+        
+        {appState === 'boarding' && renderBoarding()}
+        {appState === 'inflight' && renderInFlight()}
+        {appState === 'arrived' && renderArrived()}
+        {appState === 'log' && renderLog()}
+      </div>
+
+      <style dangerouslySetInnerHTML={{__html: `
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700;900&display=swap');
+        
+        body { font-family: 'Noto Sans TC', sans-serif; }
+        .perspective-1000 { perspective: 1000px; }
+
+        @keyframes fadeIn {
+          from { opacity: 0; transform: translateY(10px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade-in { animation: fadeIn 0.4s ease-out forwards; }
+        
+        /* 隱藏滾動條但保持可以滾動 (針對機票過長時的設計) */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      `}} />
+    </div>
+  );
+}
